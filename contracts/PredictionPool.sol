@@ -10,7 +10,8 @@ import "./AIOptimisticOracle.sol";
 // Only use a plain ERC20 here (no transfer fees or rebasing).
 contract PredictionPool is ReentrancyGuard, IMarketSource {
     using SafeERC20 for IERC20;
-
+    uint256 public constant min_duration = 60;
+    uint256 public constant d_duration = 365;
     IERC20 public immutable collateral;
     AIOptimisticOracle public immutable oracle;
 
@@ -38,7 +39,7 @@ contract PredictionPool is ReentrancyGuard, IMarketSource {
 
     // Anyone can open a market. Betting stays open for durationSeconds.
     function createMarket(string calldata question, uint256 durationSeconds) external returns (uint256 marketId) {
-        require(durationSeconds >= 60 && durationSeconds <= 365 days, "Pool: Bad duration");
+        require(durationSeconds >= min_duration && durationSeconds <= d_duration days, "Pool: Bad duration");
         marketId = nextMarketId++;
         uint256 deadline = block.timestamp + durationSeconds * 1 second;
         markets[marketId] = Market({
