@@ -22,11 +22,15 @@ contract PredictionPool is ReentrancyGuard, IMarketSource {
         uint256 totalNoPool;
     }
 
+    struct UserPosition {
+    uint256 yesBet;
+    uint256 noBet;
+    bool hasClaimed;
+    }
+
     uint256 public nextMarketId;
     mapping(uint256 => Market) public markets;
-    mapping(uint256 => mapping(address => uint256)) public yesBets;
-    mapping(uint256 => mapping(address => uint256)) public noBets;
-    mapping(uint256 => mapping(address => bool)) public hasClaimed;
+    mapping(uint256 => mapping(address => UserPosition)) public positions;
 
     event MarketCreated(uint256 indexed marketId, string question, uint256 deadline);
     event BetPlaced(uint256 indexed marketId, address indexed user, bool isYes, uint256 amount);
