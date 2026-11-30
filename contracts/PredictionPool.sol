@@ -40,7 +40,7 @@ contract PredictionPool is ReentrancyGuard, IMarketSource {
     function createMarket(string calldata question, uint256 durationSeconds) external returns (uint256 marketId) {
         require(durationSeconds >= 60 && durationSeconds <= 365 days, "Pool: Bad duration");
         marketId = nextMarketId++;
-        uint256 deadline = block.timestamp + durationSeconds;
+        uint256 deadline = block.timestamp + durationSeconds * 1 second;
         markets[marketId] = Market({
             question: question,
             deadline: deadline,
