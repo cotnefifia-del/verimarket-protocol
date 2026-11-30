@@ -31,9 +31,9 @@ contract PredictionPool is ReentrancyGuard, IMarketSource {
     event BetPlaced(uint256 indexed marketId, address indexed user, bool isYes, uint256 amount);
     event WinningsClaimed(uint256 indexed marketId, address indexed user, uint256 payout);
 
-    constructor(address _collateral, address _oracle) {
-        collateral = IERC20(_collateral);
-        oracle = AIOptimisticOracle(_oracle);
+    constructor(IERC20 _collateral, AIOptimisticOracle _oracle) {
+        collateral = _collateral;
+        oracle = _oracle;
     }
 
     // Anyone can open a market. Betting stays open for durationSeconds.
