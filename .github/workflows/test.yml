@@ -10,17 +10,22 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           submodules: recursive
 
       - name: Install Foundry
         uses: foundry-rs/foundry-toolchain@v1
         with:
-          version: nightly
+          version: stable
 
-      - name: Install OpenZeppelin
-        run: forge install OpenZeppelin/openzeppelin-contracts --no-git
+      - name: Install dependencies if missing
+        run: |
+          [ -f lib/forge-std/src/Test.sol ] || forge install foundry-rs/forge-std@v1.9.7 --no-git
+          [ -f lib/openzeppelin-contracts/contracts/token/ERC20/ERC20.sol ] || forge install OpenZeppelin/openzeppelin-contracts@v5.1.0 --no-git
 
-      - name: Run Forge Tests
+      - name: Build
+        run: forge build --sizes --skip test --skip script
+
+      - name: Run tests
         run: forge test -vvv
