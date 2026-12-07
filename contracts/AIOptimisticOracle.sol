@@ -54,6 +54,7 @@ contract AIOptimisticOracle is AccessControl, ReentrancyGuard {
     uint256 public accumulatedFees;
 
     mapping(uint256 => Assertion) public assertions;
+    mapping(uint256 => uint256) public assertionFeeBps; // Fee rate locked in at proposal time
 
     event MarketSourceUpdated(address indexed newSource);
     event OracleParamsUpdated(uint256 disputeWindow, uint256 requiredBond, uint256 slashFeeBps);
@@ -80,6 +81,7 @@ contract AIOptimisticOracle is AccessControl, ReentrancyGuard {
     event FeesWithdrawn(address indexed to, uint256 amount);
 
     error MarketSourceNotSet();
+    error MarketSourceAlreadySet();
     error MarketDoesNotExist();
     error BettingStillOpen(uint256 currentTime, uint256 deadline);
     error InvalidOutcome();
@@ -109,8 +111,10 @@ contract AIOptimisticOracle is AccessControl, ReentrancyGuard {
         _grantRole(RESOLVER_ROLE, msg.sender);
     }
 
-    /// @notice Links the PredictionPool contract after deployment (solves circular constructor dependency).
+    /// @notice Links the PredictionPool once after deployment (solves circular constructor dependency).
     function setMarketSource(IMarketSource _marketSource) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        if (address(_marketSource) == address(0)) revert InvalidParams();
+        if (address(marketSource) != address(0)) revert MarketSourceAlreadySet();
         marketSource = _marketSource;
         emit MarketSourceUpdated(address(_marketSource));
     }
@@ -156,6 +160,7 @@ contract AIOptimisticOracle is AccessControl, ReentrancyGuard {
         a.disputeDeadline = disputeEnd;
         a.status = AssertionStatus.PROPOSED;
         a.evidenceURI = evidenceURI;
+        assertionFeeBps[marketId] = slashFeeBps;
 
         collateral.safeTransferFrom(msg.sender, address(this), bond);
 
@@ -219,7 +224,7 @@ contract AIOptimisticOracle is AccessControl, ReentrancyGuard {
         // If the AI's proposal matched the true outcome, AI wins; otherwise the disputer wins.
         address winner = (trueOutcome == a.proposedOutcome) ? a.proposer : a.disputer;
 
-        uint256 fee = (a.bondAmount * slashFeeBps) / 10_000;
+        uint256 fee = (a.bondAmount * assertionFeeBps[marketId]) / 10_000;
         uint256 winnerPayout = (a.bondAmount * 2) - fee;
         accumulatedFees += fee;
 
