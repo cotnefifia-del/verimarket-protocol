@@ -1,192 +1,247 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
-import "@openzeppelin/contracts/access/Ownable.sol";
-import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
-import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
+import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 
+/// @notice Interface implemented by PredictionPool so the oracle can verify market deadlines.
 interface IMarketSource {
-    /// @return deadline betting close time, or 0 if the market does not exist
-    function marketDeadline(uint256 marketId) external view returns (uint256 deadline);
+    function marketDeadline(uint256 marketId) external view returns (uint256);
 }
 
-// Decides how each market ended.
-// The AI proposes an answer, people get a short window to challenge it,
-// and a human arbitrator settles any argument.
-contract AIOptimisticOracle is Ownable, ReentrancyGuard {
+/// @title AIOptimisticOracle
+/// @notice Optimistic oracle with AI proposals, collateral bonding, challenge periods, and slashing.
+contract AIOptimisticOracle is AccessControl, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
-    enum Outcome { UNRESOLVED, YES, NO, INVALID }
-    enum Status { NONE, PROPOSED, DISPUTED, FINALIZED }
+    bytes32 public constant AI_AGENT_ROLE = keccak256("AI_AGENT_ROLE");
+    bytes32 public constant RESOLVER_ROLE = keccak256("RESOLVER_ROLE");
 
-    struct Resolution {
-        Status status;
-        Outcome outcome;
-        uint256 confidenceScore;
-        string ipfsEvidenceCID;
+    enum Outcome {
+        UNRESOLVED,
+        YES,
+        NO,
+        INVALID
+    }
+
+    enum AssertionStatus {
+        NONE,
+        PROPOSED,
+        DISPUTED,
+        SETTLED
+    }
+
+    struct Assertion {
+        address proposer;
+        address disputer;
+        Outcome proposedOutcome;
+        Outcome finalOutcome;
+        uint256 bondAmount;
+        uint256 proposalTime;
         uint256 disputeDeadline;
-        uint256 arbitrationDeadline;
-        address challenger;
-        uint256 bond;
+        AssertionStatus status;
+        string evidenceURI; // IPFS or URL hash of AI reasoning / proof
     }
 
-    // If someone goes quiet, we don't want money stuck forever.
-    uint256 public constant ARBITRATION_PERIOD = 3 days;
-    uint256 public constant PROPOSAL_TIMEOUT = 7 days;
-
-    IERC20 public immutable bondToken;
+    IERC20 public immutable collateral;
     IMarketSource public marketSource;
-    address public aiOracleSigner;
-    address public arbitrator;
-    uint256 public minConfidence = 85;
-    uint256 public disputeWindow = 120; // seconds; demo value, raise for real use
-    uint256 public disputeBond;
 
-    mapping(uint256 => Resolution) public resolutions;
+    uint256 public disputeWindow;       // e.g., 2 hours (7200 seconds)
+    uint256 public requiredBond;        // e.g., 100 * 1e6 (100 mUSDC)
+    uint256 public slashFeeBps;         // Protocol cut of slashed bond in basis points (e.g., 2000 = 20%)
+    uint256 public accumulatedFees;
 
-    event OutcomeProposed(uint256 indexed marketId, Outcome outcome, uint256 confidence, string ipfsCID);
-    event OutcomeDisputed(uint256 indexed marketId, address indexed challenger);
-    event OutcomeFinalized(uint256 indexed marketId, Outcome finalOutcome);
-    event ConfigUpdated();
+    mapping(uint256 => Assertion) public assertions;
 
-    constructor(address _signer, address _arbitrator, address _bondToken, uint256 _disputeBond) Ownable(msg.sender) {
-        require(_signer != address(0) && _arbitrator != address(0) && _bondToken != address(0), "Oracle: Zero address");
-        require(_disputeBond > 0, "Oracle: Zero bond");
-        aiOracleSigner = _signer;
-        arbitrator = _arbitrator;
-        bondToken = IERC20(_bondToken);
-        disputeBond = _disputeBond;
-    }
+    event MarketSourceUpdated(address indexed newSource);
+    event OracleParamsUpdated(uint256 disputeWindow, uint256 requiredBond, uint256 slashFeeBps);
+    event OutcomeProposed(
+        uint256 indexed marketId,
+        address indexed proposer,
+        Outcome proposedOutcome,
+        uint256 bondAmount,
+        uint256 disputeDeadline,
+        string evidenceURI
+    );
+    event ProposalDisputed(
+        uint256 indexed marketId,
+        address indexed disputer,
+        uint256 bondAmount
+    );
+    event AssertionSettled(
+        uint256 indexed marketId,
+        Outcome finalOutcome,
+        address indexed winner,
+        uint256 winnerPayout,
+        uint256 protocolFee
+    );
+    event FeesWithdrawn(address indexed to, uint256 amount);
 
-    // Settings only the owner can change
+    error MarketSourceNotSet();
+    error MarketDoesNotExist();
+    error BettingStillOpen(uint256 currentTime, uint256 deadline);
+    error InvalidOutcome();
+    error AssertionAlreadyExists();
+    error InvalidAssertionStatus(AssertionStatus current, AssertionStatus expected);
+    error DisputeWindowExpired(uint256 currentTime, uint256 disputeDeadline);
+    error DisputeWindowActive(uint256 currentTime, uint256 disputeDeadline);
+    error SelfDisputeNotAllowed();
+    error InvalidParams();
 
-    // Connects the oracle to the pool. Works only once, so it can't be swapped later.
-    function setMarketSource(address source) external onlyOwner {
-        require(address(marketSource) == address(0) && source != address(0), "Oracle: Cannot set source");
-        marketSource = IMarketSource(source);
-        emit ConfigUpdated();
-    }
-
-    function setAIOracleSigner(address signer) external onlyOwner {
-        require(signer != address(0), "Oracle: Zero address");
-        aiOracleSigner = signer;
-        emit ConfigUpdated();
-    }
-
-    function setArbitrator(address newArbitrator) external onlyOwner {
-        require(newArbitrator != address(0), "Oracle: Zero address");
-        arbitrator = newArbitrator;
-        emit ConfigUpdated();
-    }
-
-    function setParameters(uint256 confidence, uint256 window, uint256 bond) external onlyOwner {
-        require(confidence <= 100 && window >= 60 && window <= 7 days && bond > 0, "Oracle: Bad parameters");
-        minConfidence = confidence;
-        disputeWindow = window;
-        disputeBond = bond;
-        emit ConfigUpdated();
-    }
-
-    // Settling a market
-
-    // The AI posts its answer, with a link to the evidence on IPFS.
-    // It only gets one shot per market, and only after betting has closed.
-    function proposeOutcome(uint256 marketId, Outcome outcome, uint256 confidenceScore, string calldata cid) external {
-        require(msg.sender == aiOracleSigner, "Oracle: Not AI agent");
-        require(outcome == Outcome.YES || outcome == Outcome.NO, "Oracle: Invalid outcome");
-        require(confidenceScore <= 100, "Oracle: Invalid confidence");
-        uint256 deadline = _deadlineOf(marketId);
-        require(block.timestamp >= deadline, "Oracle: Betting still open");
-        require(block.timestamp <= deadline + PROPOSAL_TIMEOUT, "Oracle: Proposal too late");
-
-        Resolution storage r = resolutions[marketId];
-        require(r.status == Status.NONE, "Oracle: Already proposed");
-
-        r.outcome = outcome;
-        r.confidenceScore = confidenceScore;
-        r.ipfsEvidenceCID = cid;
-        emit OutcomeProposed(marketId, outcome, confidenceScore, cid);
-
-        // Not confident enough? Send it straight to a human.
-        if (confidenceScore < minConfidence) {
-            r.status = Status.DISPUTED;
-            r.arbitrationDeadline = block.timestamp + ARBITRATION_PERIOD;
-            emit OutcomeDisputed(marketId, address(0));
-        } else {
-            r.status = Status.PROPOSED;
-            r.disputeDeadline = block.timestamp + disputeWindow;
+    constructor(
+        IERC20 _collateral,
+        uint256 _disputeWindow,
+        uint256 _requiredBond,
+        uint256 _slashFeeBps
+    ) {
+        if (_disputeWindow == 0 || _requiredBond == 0 || _slashFeeBps > 5000) {
+            revert InvalidParams();
         }
+        collateral = _collateral;
+        disputeWindow = _disputeWindow;
+        requiredBond = _requiredBond;
+        slashFeeBps = _slashFeeBps;
+
+        _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);
+        _grantRole(AI_AGENT_ROLE, msg.sender);
+        _grantRole(RESOLVER_ROLE, msg.sender);
     }
 
-    // Think the answer is wrong? Put down a bond and challenge it.
-    // (Approve this contract to spend the bond first.)
+    /// @notice Links the PredictionPool contract after deployment (solves circular constructor dependency).
+    function setMarketSource(IMarketSource _marketSource) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        marketSource = _marketSource;
+        emit MarketSourceUpdated(address(_marketSource));
+    }
+
+    /// @notice Updates dispute window, required bond, or protocol slash fee.
+    function setOracleParams(
+        uint256 _disputeWindow,
+        uint256 _requiredBond,
+        uint256 _slashFeeBps
+    ) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        if (_disputeWindow == 0 || _requiredBond == 0 || _slashFeeBps > 5000) {
+            revert InvalidParams();
+        }
+        disputeWindow = _disputeWindow;
+        requiredBond = _requiredBond;
+        slashFeeBps = _slashFeeBps;
+        emit OracleParamsUpdated(_disputeWindow, _requiredBond, _slashFeeBps);
+    }
+
+    /// @notice Authorized AI agent proposes an outcome after a market's deadline and stakes a bond.
+    function proposeOutcome(
+        uint256 marketId,
+        Outcome proposedOutcome,
+        string calldata evidenceURI
+    ) external onlyRole(AI_AGENT_ROLE) nonReentrant {
+        if (address(marketSource) == address(0)) revert MarketSourceNotSet();
+        if (proposedOutcome == Outcome.UNRESOLVED) revert InvalidOutcome();
+
+        uint256 deadline = marketSource.marketDeadline(marketId);
+        if (deadline == 0) revert MarketDoesNotExist();
+        if (block.timestamp < deadline) revert BettingStillOpen(block.timestamp, deadline);
+
+        Assertion storage a = assertions[marketId];
+        if (a.status != AssertionStatus.NONE) revert AssertionAlreadyExists();
+
+        uint256 bond = requiredBond;
+        uint256 disputeEnd = block.timestamp + disputeWindow;
+
+        a.proposer = msg.sender;
+        a.proposedOutcome = proposedOutcome;
+        a.bondAmount = bond;
+        a.proposalTime = block.timestamp;
+        a.disputeDeadline = disputeEnd;
+        a.status = AssertionStatus.PROPOSED;
+        a.evidenceURI = evidenceURI;
+
+        collateral.safeTransferFrom(msg.sender, address(this), bond);
+
+        emit OutcomeProposed(marketId, msg.sender, proposedOutcome, bond, disputeEnd, evidenceURI);
+    }
+
+    /// @notice Anyone can challenge the AI's proposal during the dispute window by matching the bond.
     function disputeOutcome(uint256 marketId) external nonReentrant {
-        Resolution storage r = resolutions[marketId];
-        require(r.status == Status.PROPOSED, "Oracle: Cannot dispute");
-        require(block.timestamp <= r.disputeDeadline, "Oracle: Dispute window closed");
-
-        r.status = Status.DISPUTED;
-        r.challenger = msg.sender;
-        r.bond = disputeBond;
-        r.arbitrationDeadline = block.timestamp + ARBITRATION_PERIOD;
-        bondToken.safeTransferFrom(msg.sender, address(this), r.bond);
-        emit OutcomeDisputed(marketId, msg.sender);
-    }
-
-    // The arbitrator has the final say. If the challenger was right they get
-    // their bond back, if not the arbitrator keeps it.
-    function resolveDispute(uint256 marketId, Outcome finalOutcome) external nonReentrant {
-        require(msg.sender == arbitrator, "Oracle: Not arbitrator");
-        require(finalOutcome != Outcome.UNRESOLVED, "Oracle: Invalid outcome");
-        Resolution storage r = resolutions[marketId];
-        require(r.status == Status.DISPUTED, "Oracle: Not disputed");
-        require(block.timestamp <= r.arbitrationDeadline, "Oracle: Arbitration expired");
-
-        address recipient;
-        if (finalOutcome != r.outcome) {
-            recipient = r.challenger; // challenger was right
-        } else {
-            recipient = arbitrator; // challenger was wrong
+        Assertion storage a = assertions[marketId];
+        if (a.status != AssertionStatus.PROPOSED) {
+            revert InvalidAssertionStatus(a.status, AssertionStatus.PROPOSED);
         }
-        _settle(marketId, finalOutcome, recipient);
-    }
-
-    // Anyone can call this to close things out. If nobody answered or ruled
-    // in time, the market is marked INVALID and everyone can take their money back.
-    function finalizeOutcome(uint256 marketId) external nonReentrant {
-        Resolution storage r = resolutions[marketId];
-        if (r.status == Status.PROPOSED) {
-            require(block.timestamp > r.disputeDeadline, "Oracle: Window still active");
-            _settle(marketId, r.outcome, address(0));
-        } else if (r.status == Status.DISPUTED) {
-            require(block.timestamp > r.arbitrationDeadline, "Oracle: Awaiting arbitrator");
-            _settle(marketId, Outcome.INVALID, r.challenger);
-        } else {
-            require(r.status == Status.NONE, "Oracle: Already finalized");
-            require(block.timestamp > _deadlineOf(marketId) + PROPOSAL_TIMEOUT, "Oracle: No proposal yet");
-            _settle(marketId, Outcome.INVALID, address(0));
+        if (block.timestamp >= a.disputeDeadline) {
+            revert DisputeWindowExpired(block.timestamp, a.disputeDeadline);
         }
+        if (msg.sender == a.proposer) revert SelfDisputeNotAllowed();
+
+        a.disputer = msg.sender;
+        a.status = AssertionStatus.DISPUTED;
+
+        collateral.safeTransferFrom(msg.sender, address(this), a.bondAmount);
+
+        emit ProposalDisputed(marketId, msg.sender, a.bondAmount);
     }
 
-    function getFinalOutcome(uint256 marketId) external view returns (bool, Outcome) {
-        Resolution storage r = resolutions[marketId];
-        return (r.status == Status.FINALIZED, r.outcome);
+    /// @notice Finalizes an unchallenged proposal once the dispute window has passed.
+    function settleUndisputed(uint256 marketId) external nonReentrant {
+        Assertion storage a = assertions[marketId];
+        if (a.status != AssertionStatus.PROPOSED) {
+            revert InvalidAssertionStatus(a.status, AssertionStatus.PROPOSED);
+        }
+        if (block.timestamp < a.disputeDeadline) {
+            revert DisputeWindowActive(block.timestamp, a.disputeDeadline);
+        }
+
+        a.finalOutcome = a.proposedOutcome;
+        a.status = AssertionStatus.SETTLED;
+
+        uint256 bondRefund = a.bondAmount;
+        collateral.safeTransfer(a.proposer, bondRefund);
+
+        emit AssertionSettled(marketId, a.finalOutcome, a.proposer, bondRefund, 0);
     }
 
-    function _deadlineOf(uint256 marketId) private view returns (uint256 deadline) {
-        require(address(marketSource) != address(0), "Oracle: Source not set");
-        deadline = marketSource.marketDeadline(marketId);
-        require(deadline != 0, "Oracle: Unknown market");
+    /// @notice Fallback resolver settles a disputed market and slashes the dishonest party's bond.
+    function resolveDispute(uint256 marketId, Outcome trueOutcome)
+        external
+        onlyRole(RESOLVER_ROLE)
+        nonReentrant
+    {
+        if (trueOutcome == Outcome.UNRESOLVED) revert InvalidOutcome();
+
+        Assertion storage a = assertions[marketId];
+        if (a.status != AssertionStatus.DISPUTED) {
+            revert InvalidAssertionStatus(a.status, AssertionStatus.DISPUTED);
+        }
+
+        a.finalOutcome = trueOutcome;
+        a.status = AssertionStatus.SETTLED;
+
+        // If the AI's proposal matched the true outcome, AI wins; otherwise the disputer wins.
+        address winner = (trueOutcome == a.proposedOutcome) ? a.proposer : a.disputer;
+
+        uint256 fee = (a.bondAmount * slashFeeBps) / 10_000;
+        uint256 winnerPayout = (a.bondAmount * 2) - fee;
+        accumulatedFees += fee;
+
+        collateral.safeTransfer(winner, winnerPayout);
+
+        emit AssertionSettled(marketId, trueOutcome, winner, winnerPayout, fee);
     }
 
-    function _settle(uint256 marketId, Outcome outcome, address bondRecipient) private {
-        Resolution storage r = resolutions[marketId];
-        r.status = Status.FINALIZED;
-        r.outcome = outcome;
-        uint256 bond = r.bond;
-        r.bond = 0;
-        if (bond > 0) bondToken.safeTransfer(bondRecipient, bond);
-        emit OutcomeFinalized(marketId, outcome);
+    /// @notice Reads the final outcome for PredictionPool.
+    function getFinalOutcome(uint256 marketId) external view returns (bool finalized, Outcome outcome) {
+        Assertion storage a = assertions[marketId];
+        if (a.status == AssertionStatus.SETTLED) {
+            return (true, a.finalOutcome);
+        }
+        return (false, Outcome.UNRESOLVED);
+    }
+
+    /// @notice Admin withdraws accumulated protocol slashing fees.
+    function withdrawFees(address to) external onlyRole(DEFAULT_ADMIN_ROLE) nonReentrant {
+        uint256 amount = accumulatedFees;
+        accumulatedFees = 0;
+        collateral.safeTransfer(to, amount);
+        emit FeesWithdrawn(to, amount);
     }
 }
