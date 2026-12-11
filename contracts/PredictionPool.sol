@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.20;
+pragma solidity ^0.9.0;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
@@ -19,7 +19,7 @@ contract PredictionPool is ReentrancyGuard, Ownable, IMarketSource {
     IERC20 public immutable collateral;
     AIOptimisticOracle public immutable oracle;
 
-    uint256 public protocolFeeBps = 200; // 2% fee on winning profits
+    uint256 public protocolFeeBps = 200; // 2% fee on winning profits, applied to new markets
     uint256 public accumulatedFees;
 
     struct Market {
@@ -39,6 +39,7 @@ contract PredictionPool is ReentrancyGuard, Ownable, IMarketSource {
     uint256 public nextMarketId;
     mapping(uint256 => Market) public markets;
     mapping(uint256 => mapping(address => UserPosition)) public positions;
+    mapping(uint256 => uint256) public marketFeeBps; // Fee rate locked in at market creation
 
     event MarketCreated(uint256 indexed marketId, address indexed creator, string question, uint256 deadline);
     event BetPlaced(uint256 indexed marketId, address indexed user, bool isYes, uint256 amount, uint256 newYesProbBps);
@@ -47,6 +48,7 @@ contract PredictionPool is ReentrancyGuard, Ownable, IMarketSource {
     event FeesWithdrawn(address indexed to, uint256 amount);
 
     error InvalidAddress();
+    error OracleNotLinked();
     error BadDuration(uint256 duration);
     error UnknownMarket(uint256 marketId);
     error BettingClosed(uint256 currentTime, uint256 deadline);
@@ -69,6 +71,8 @@ contract PredictionPool is ReentrancyGuard, Ownable, IMarketSource {
         external
         returns (uint256 marketId)
     {
+        // The oracle must resolve this pool's market IDs, not another pool's.
+        if (address(oracle.marketSource()) != address(this)) revert OracleNotLinked();
         if (durationSeconds < MIN_DURATION || durationSeconds > MAX_DURATION) {
             revert BadDuration(durationSeconds);
         }
@@ -83,6 +87,7 @@ contract PredictionPool is ReentrancyGuard, Ownable, IMarketSource {
             totalNoPool: 0,
             exists: true
         });
+        marketFeeBps[marketId] = protocolFeeBps;
 
         emit MarketCreated(marketId, msg.sender, question, deadline);
     }
@@ -148,11 +153,8 @@ contract PredictionPool is ReentrancyGuard, Ownable, IMarketSource {
             uint256 grossPayout = (myWinningBet * totalPool) / winningPool;
 
             // Take protocol fee only on net profit (never on the user's original principal)
-            if (grossPayout > myWinningBet && protocolFeeBps > 0) {
-                uint256 profit = grossPayout - myWinningBet;
-                fee = (profit * protocolFeeBps) / 10_000;
-                accumulatedFees += fee;
-            }
+            fee = ((grossPayout - myWinningBet) * marketFeeBps[marketId]) / 10_000;
+            accumulatedFees += fee;
             payout = grossPayout - fee;
         }
 
@@ -182,16 +184,15 @@ contract PredictionPool is ReentrancyGuard, Ownable, IMarketSource {
         returns (uint256 estimatedNetPayout)
     {
         Market storage m = markets[marketId];
+        if (!m.exists) revert UnknownMarket(marketId);
+        if (betAmount == 0) return 0;
+
         uint256 newTotal = m.totalYesPool + m.totalNoPool + betAmount;
         uint256 newSidePool = (isYes ? m.totalYesPool : m.totalNoPool) + betAmount;
 
         uint256 gross = (betAmount * newTotal) / newSidePool;
-        if (gross > betAmount && protocolFeeBps > 0) {
-            uint256 profit = gross - betAmount;
-            uint256 fee = (profit * protocolFeeBps) / 10_000;
-            return gross - fee;
-        }
-        return gross;
+        uint256 fee = ((gross - betAmount) * marketFeeBps[marketId]) / 10_000;
+        return gross - fee;
     }
 
     function setProtocolFee(uint256 _feeBps) external onlyOwner {
@@ -208,4 +209,3 @@ contract PredictionPool is ReentrancyGuard, Ownable, IMarketSource {
         emit FeesWithdrawn(to, amount);
     }
 }
-
