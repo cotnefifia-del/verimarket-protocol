@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
-import {Script, console} from "forge-std/Script.sol";
+import {Script, console} from "../lib/forge-std/src/Script.sol";
 import {MockUSDC} from "../contracts/MockUSDC.sol";
 import {AIOptimisticOracle} from "../contracts/AIOptimisticOracle.sol";
 import {PredictionPool} from "../contracts/PredictionPool.sol";
 
 contract DeployVeriMarket is Script {
     // Default Oracle Parameters
-    uint256 public constant DISPUTE_WINDOW = 2 hours;     // 7200 seconds
-    uint256 public constant REQUIRED_BOND = 100 * 1e6;    // 100 mUSDC
-    uint256 public constant SLASH_FEE_BPS = 2000;         // 20% protocol cut on slashed bonds
+    uint256 public constant DISPUTE_WINDOW = 2 hours; // 7200 seconds
+    uint256 public constant REQUIRED_BOND = 100 * 1e6; // 100 mUSDC
+    uint256 public constant SLASH_FEE_BPS = 2000; // 20% protocol cut on slashed bonds
 
     function run() external {
         uint256 deployerPrivateKey = vm.envUint("PRIVATE_KEY");
@@ -22,12 +22,7 @@ contract DeployVeriMarket is Script {
         MockUSDC usdc = new MockUSDC();
 
         // 2. Deploy AIOptimisticOracle
-        AIOptimisticOracle oracle = new AIOptimisticOracle(
-            usdc,
-            DISPUTE_WINDOW,
-            REQUIRED_BOND,
-            SLASH_FEE_BPS
-        );
+        AIOptimisticOracle oracle = new AIOptimisticOracle(usdc, DISPUTE_WINDOW, REQUIRED_BOND, SLASH_FEE_BPS);
 
         // 3. Deploy PredictionPool
         PredictionPool pool = new PredictionPool(usdc, oracle);
