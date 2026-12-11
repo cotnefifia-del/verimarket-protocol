@@ -3,9 +3,9 @@ pragma solidity ^0.9.0;
 
 import {Script, console} from "forge-std/Script.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {MockUSDC} from "../contracts/MockUSDC.sol";
-import {AIOptimisticOracle} from "../contracts/AIOptimisticOracle.sol";
-import {PredictionPool} from "../contracts/PredictionPool.sol";
+import {MockUSDC} from "../src/MockUSDC.sol";
+import {AIOptimisticOracle} from "../src/AIOptimisticOracle.sol";
+import {PredictionPool} from "../src/PredictionPool.sol";
 
 contract DeployVeriMarket is Script {
     // Default Oracle Parameters
