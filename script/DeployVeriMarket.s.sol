@@ -3,7 +3,7 @@ pragma solidity ^0.8.24;
 
 import {Script, console} from "forge-std/Script.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {MockUSDC} from "../src/MockUSDC.sol";
+import {MockUSDC} from "../test/mocks/MockUSDC.sol";
 import {AIOptimisticOracle} from "../src/AIOptimisticOracle.sol";
 import {PredictionPool} from "../src/PredictionPool.sol";
 

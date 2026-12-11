@@ -1,11 +1,13 @@
 {
     "cSpell.words": [
         "bootstrappers",
+        "chainid",
         "IERC",
         "IPFS",
         "keccak",
         "Polymarket",
         "Reentrancy",
         "Veri"
-    ]
+    ],
+    "solidity.compileUsingRemoteVersion": "v0.8.39+commit.ce47f2c8" 
 }
