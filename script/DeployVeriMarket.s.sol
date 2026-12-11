@@ -14,17 +14,16 @@ contract DeployVeriMarket is Script {
     uint256 public constant SLASH_FEE_BPS = 2000;         // 20% protocol cut on slashed bonds
 
     function run() external {
-        uint256 deployerPrivateKey = vm.envUint("PRIVATE_KEY");
-        address deployer = vm.addr(deployerPrivateKey);
-
-        vm.startBroadcast(deployerPrivateKey);
+        address deployer = msg.sender;
+        
+        vm.startBroadcast();
 
         // 1. Use a mock token locally and configured USDC on deployed networks.
         IERC20 usdc;
         if (block.chainid == 31337 || block.chainid == 1337) {
             usdc = IERC20(address(new MockUSDC()));
         } else {
-            string memory key = string.concat("USDC_ADDRESS_", vm.toString(block.chainid));
+            string memory key = string.concat("TOKEN_", vm.toString(block.chainid));
             usdc = IERC20(vm.envAddress(key));
         }
 

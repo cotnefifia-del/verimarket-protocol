@@ -1,6 +1,7 @@
 {
     "recommendations": [
         "hosho.solidity-debugger",
-        "juanblanco.solidity"
+        "juanblanco.solidity",
+        "ms-vscode.makefile-tools"
     ]
 }
