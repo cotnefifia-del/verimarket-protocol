@@ -2,9 +2,9 @@
 pragma solidity ^0.9.0;
 
 import {Test} from "forge-std/Test.sol";
-import {MockUSDC} from "../src/MockUSDC.sol";
 import {AIOptimisticOracle} from "../src/AIOptimisticOracle.sol";
 import {PredictionPool} from "../src/PredictionPool.sol";
+import {MockUSDC} from "./mocks/MockUSDC.sol";
 
 contract VeriMarketSecurityTest is Test {
     MockUSDC public usdc;
