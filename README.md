@@ -2,7 +2,8 @@
 
 ## Live Demo & Frontend
 
-* **Live dApp (Sepolia Testnet):** [https://vercel.app](https://vercel.app)
+* **Live dApp (Sepolia Testnet):** [[https://vercel.app](https://vercel.app)](https://verimarket-protocol.vercel.app
+)
 * **Frontend Stack:** React 19, TypeScript, Vite, Wagmi v2, Viem, Tailwind CSS v4
 
 ### Run Frontend Locally
