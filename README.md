@@ -1,5 +1,18 @@
 # VeriMarket Protocol (draft, unaudited)
 
+## Live Demo & Frontend
+
+* **Live dApp (Sepolia Testnet):** [https://vercel.app](https://vercel.app)
+* **Frontend Stack:** React 19, TypeScript, Vite, Wagmi v2, Viem, Tailwind CSS v4
+
+### Run Frontend Locally
+```bash
+cd frontend
+npm install
+npm run dev
+```
+*(Connect MetaMask to **Ethereum Sepolia** to inspect live markets and wallet telemetry.)*
+
 VeriMarket is a decentralized binary (Yes/No) prediction market protocol using an AI-proposed, human-arbitrated optimistic oracle and MockUSDC test tokens across three core smart contracts.
 
 Anyone can launch a market in PredictionPool with a question and betting deadline, where users approve MockUSDC and stake on Yes or No before betting closes. Afterward, an authorized AI signer submits an outcome and confidence score to AIOptimisticOracle.
